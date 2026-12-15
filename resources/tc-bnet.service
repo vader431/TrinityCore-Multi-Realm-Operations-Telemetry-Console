@@ -1,0 +1,21 @@
+[Unit]
+Description=TrinityCore BnetServer Authentication Daemon
+After=network.target mariadb.service mysql.service
+Wants=mariadb.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/WoW-Server/Realms/Dalaran/bin
+ExecStart=%h/WoW-Server/Realms/Dalaran/bin/bnetserver -c %h/WoW-Server/Realms/Dalaran/etc/bnetserver.conf
+Restart=always
+RestartSec=5s
+LimitNOFILE=65535
+
+# Sandboxing and security
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=%h/WoW-Server/Realms/Dalaran
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

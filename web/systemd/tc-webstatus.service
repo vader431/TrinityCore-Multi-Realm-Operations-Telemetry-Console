@@ -1,0 +1,20 @@
+[Unit]
+Description=TrinityCore Multi-Realm Web Status & Telemetry Daemon
+After=network.target mariadb.service tc-bnet.service
+Wants=mariadb.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/TrinityCore-Web
+ExecStart=/usr/bin/npm run dev
+Restart=always
+RestartSec=5s
+Environment=PORT=3000
+Environment=NODE_ENV=production
+
+# Security Hardening
+ProtectSystem=full
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

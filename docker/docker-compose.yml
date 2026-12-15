@@ -1,0 +1,184 @@
+services:
+  # ============================================================================
+  # Central Relational Database Service (MariaDB 11.4 LTS)
+  # ============================================================================
+  tc-db:
+    image: mariadb:11.4
+    container_name: tc-db
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-trinity_root_secure}
+      MYSQL_USER: ${MYSQL_USER:-trinity}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-trinity}
+    ports:
+      - "${MYSQL_PORT:-3306}:3306"
+    volumes:
+      - tc_db_data:/var/lib/mysql
+      - ./entrypoints/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh:ro
+      - ../scripts/setup-db.sql:/docker-entrypoint-initdb.d/01-setup-db.sql:ro
+      - ../sql/custom:/opt/sql/custom:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - tc-network
+
+  # ============================================================================
+  # Central Authentication Server (BnetServer - Port 1119)
+  # ============================================================================
+  tc-bnetserver:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.server
+    container_name: tc-bnetserver
+    restart: unless-stopped
+    depends_on:
+      tc-db:
+        condition: service_healthy
+    ports:
+      - "${BNET_PORT:-1119}:1119"
+    volumes:
+      - ./templates/bnetserver.conf.template:/etc/trinity/bnetserver.conf.template:ro
+      - tc_bnet_logs:/var/log/trinity
+    environment:
+      DB_HOST: tc-db
+      DB_PORT: 3306
+      DB_USER: ${MYSQL_USER:-trinity}
+      DB_PASS: ${MYSQL_PASSWORD:-trinity}
+    entrypoint: ["/entrypoints/entrypoint-bnet.sh"]
+    networks:
+      - tc-network
+
+  # ============================================================================
+  # Primary Realm WorldServer: Dalaran (Blizzlike 1x, RealmID 1, Port 8085)
+  # ============================================================================
+  tc-world-dalaran:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.server
+    container_name: tc-world-dalaran
+    restart: unless-stopped
+    stdin_open: true
+    tty: true
+    stop_grace_period: 60s
+    depends_on:
+      tc-db:
+        condition: service_healthy
+      tc-bnetserver:
+        condition: service_started
+    ports:
+      - "${REALM1_PORT:-8085}:8085"
+    volumes:
+      - tc_wow_data:/opt/trinity/data:ro
+      - ./templates/worldserver.conf.template:/etc/trinity/worldserver.conf.template:ro
+      - tc_dalaran_logs:/var/log/trinity
+    environment:
+      REALM_ID: 1
+      REALM_PORT: 8085
+      REALM_NAME: Dalaran
+      CLIENT_VERSION: 3.4.3_54261
+      DATA_DIR: /opt/trinity/data/3.4.3_54261
+      RATE_XP: 1
+      WORLD_DB: world_dalaran
+      CHAR_DB: characters_dalaran
+      HOTFIX_DB: hotfixes_dalaran
+      DB_HOST: tc-db
+      DB_PORT: 3306
+      DB_USER: ${MYSQL_USER:-trinity}
+      DB_PASS: ${MYSQL_PASSWORD:-trinity}
+    entrypoint: ["/entrypoints/entrypoint-world.sh"]
+    networks:
+      - tc-network
+
+  # ============================================================================
+  # Secondary Realm WorldServer: Icecrown (High-Rate 7x PvP, RealmID 2, Port 8086)
+  # ============================================================================
+  tc-world-icecrown:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.server
+    container_name: tc-world-icecrown
+    restart: unless-stopped
+    stdin_open: true
+    tty: true
+    stop_grace_period: 60s
+    depends_on:
+      tc-db:
+        condition: service_healthy
+      tc-bnetserver:
+        condition: service_started
+    ports:
+      - "${REALM2_PORT:-8086}:8086"
+    volumes:
+      - tc_wow_data:/opt/trinity/data:ro
+      - ./templates/worldserver.conf.template:/etc/trinity/worldserver.conf.template:ro
+      - tc_icecrown_logs:/var/log/trinity
+    environment:
+      REALM_ID: 2
+      REALM_PORT: 8086
+      REALM_NAME: Icecrown
+      CLIENT_VERSION: 11.1.0_60257
+      DATA_DIR: /opt/trinity/data/11.1.0_60257
+      RATE_XP: 7
+      WORLD_DB: world_icecrown
+      CHAR_DB: characters_icecrown
+      HOTFIX_DB: hotfixes_icecrown
+      DB_HOST: tc-db
+      DB_PORT: 3306
+      DB_USER: ${MYSQL_USER:-trinity}
+      DB_PASS: ${MYSQL_PASSWORD:-trinity}
+    entrypoint: ["/entrypoints/entrypoint-world.sh"]
+    networks:
+      - tc-network
+
+  # ============================================================================
+  # Multi-Realm Status Website & Analytics Telemetry (Port 3000)
+  # ============================================================================
+  tc-web:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.web
+    container_name: tc-web
+    restart: unless-stopped
+    depends_on:
+      tc-db:
+        condition: service_healthy
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    environment:
+      PORT: 3000
+      DB_HOST: tc-db
+      DB_PORT: 3306
+      DB_USER: tc_web_ro
+      DB_PASS: tc_web_secure_ro
+    networks:
+      - tc-network
+
+  # ============================================================================
+  # On-Demand Client Data Extraction Utility (Run with --profile tools)
+  # ============================================================================
+  tc-extractor:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.server
+    container_name: tc-extractor
+    profiles: ["tools"]
+    volumes:
+      - tc_wow_data:/opt/trinity/data
+      - ${HOST_DATA_DIR:-./data}:/opt/wow-client:ro
+    entrypoint: ["/entrypoints/entrypoint-extractor.sh"]
+    networks:
+      - tc-network
+
+volumes:
+  tc_db_data:
+  tc_wow_data:
+  tc_bnet_logs:
+  tc_dalaran_logs:
+  tc_icecrown_logs:
+
+networks:
+  tc-network:
+    driver: bridge

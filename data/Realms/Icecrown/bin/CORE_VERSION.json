@@ -1,0 +1,11 @@
+{
+  "realmId": 2,
+  "realmName": "Icecrown",
+  "version": "11.1.0 (60257)",
+  "buildNumber": 60257,
+  "branch": "master",
+  "coreRevision": "56f0abf5a7c0",
+  "previousRevision": "c31d88f49a20",
+  "tdbVersion": "TDB 1110.25021 (Synced)",
+  "patchedAt": "2026-12-09 06:57:09"
+}

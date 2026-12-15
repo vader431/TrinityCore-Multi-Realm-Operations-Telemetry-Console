@@ -1,0 +1,13 @@
+{
+  "realmId": 1,
+  "realmName": "Dalaran",
+  "version": "3.4.3 (54261)",
+  "buildNumber": 54261,
+  "branch": "wotlk_classic",
+  "coreRevision": "e94b21c03f8a",
+  "previousRevision": "deadbeef1234",
+  "tdbVersion": "TDB 343.24111 (Synced)",
+  "patchedAt": "2026-11-29 00:25:21",
+  "rollback": true,
+  "rolledBackFromEntryId": "patch-1795911899978"
+}

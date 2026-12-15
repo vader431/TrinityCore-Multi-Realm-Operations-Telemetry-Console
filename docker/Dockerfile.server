@@ -1,0 +1,57 @@
+# ==============================================================================
+# docker/Dockerfile.server - Multi-Stage Debian 12 TrinityCore Server Image
+# ==============================================================================
+
+# --- Stage 1: Build Environment ---
+FROM debian:12-slim AS builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git clang cmake make gcc g++ ninja-build \
+    libmariadb-dev libssl-dev libbz2-dev libreadline-dev \
+    libncurses-dev libboost-all-dev libcurl4-openssl-dev \
+    libsystemd-dev zlib1g-dev ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src/TrinityCore
+
+# Configurable branch: master (11.1.0 Build 60257) or wotlk_classic (3.4.3 Build 54261)
+ARG TC_BRANCH=master
+RUN git clone -b ${TC_BRANCH} --depth 1 https://github.com/TrinityCore/TrinityCore.git .
+
+WORKDIR /src/TrinityCore/build
+
+RUN cmake .. -GNinja \
+    -DCMAKE_INSTALL_PREFIX=/opt/trinity \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DTOOLS=1 \
+    -DWITH_WARNINGS=0 \
+    -DSCRIPTS=static
+
+RUN ninja -j$(nproc) && ninja install
+
+# --- Stage 2: Minimal Runtime (< 350 MB) ---
+FROM debian:12-slim AS runtime
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libmariadb3 libssl3 libboost-system1.74.0 libboost-filesystem1.74.0 \
+    libboost-program-options1.74.0 libboost-iostreams1.74.0 \
+    libreadline8 libncurses6 libbz2-1.0 gettext-base ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Create dedicated unprivileged trinity user
+RUN useradd -m -s /bin/bash -u 1000 trinity \
+    && mkdir -p /opt/trinity /etc/trinity /var/log/trinity /opt/trinity/data /entrypoints \
+    && chown -R trinity:trinity /opt/trinity /etc/trinity /var/log/trinity /opt/trinity/data
+
+COPY --from=builder /opt/trinity /opt/trinity
+COPY docker/entrypoints/*.sh /entrypoints/
+RUN chmod +x /entrypoints/*.sh
+
+WORKDIR /opt/trinity
+USER trinity
+
+EXPOSE 1119 8085 8086

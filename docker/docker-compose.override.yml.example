@@ -1,0 +1,23 @@
+# ==============================================================================
+# docker/docker-compose.override.yml.example
+# Developer Bind-Mounts Overlay for Local Workspace Integration
+# ==============================================================================
+# Copy this file to `docker-compose.override.yml` to bind-mount host directories
+# for shared game client data and persistent live logs:
+#   cp docker/docker-compose.override.yml.example docker/docker-compose.override.yml
+# ==============================================================================
+
+services:
+  tc-world-dalaran:
+    volumes:
+      - ~/WoW-Server/data:/opt/trinity/data:ro
+      - ~/WoW-Server/Realms/Dalaran/logs:/var/log/trinity
+
+  tc-world-icecrown:
+    volumes:
+      - ~/WoW-Server/data:/opt/trinity/data:ro
+      - ~/WoW-Server/Realms/Icecrown/logs:/var/log/trinity
+
+  tc-bnetserver:
+    volumes:
+      - ~/WoW-Server/Realms/Dalaran/logs:/var/log/trinity

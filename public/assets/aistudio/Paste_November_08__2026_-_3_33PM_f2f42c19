@@ -1,0 +1,672 @@
+# Project Rules & Guidelines: TrinityCore Multi-Realm Environment
+
+## 1. Project Overview & Scope
+This workspace contains operational scripts, architecture definitions, build pipelines, and system configurations for compiling, deploying, and managing **TrinityCore multi-realm servers** targeting modern Linux environments (Fedora 43+ / current Fedora Workstation/Server).
+
+The primary architecture centers on hosting multiple isolated game realms (e.g., `Dalaran`, `Icecrown`) powered by a single shared authentication server (`bnetserver` or `authserver`), unified client map data, and independent world/character databases.
+
+---
+
+## 2. Directory Layout & Architecture Standards
+
+All deployment scripts, configuration files, and systemd units must strictly adhere to the following standard directory hierarchy:
+
+```text
+~/
+├── TrinityCore/                    # Cloned source repository
+│   ├── src/                        # C++ source code & scripts
+│   ├── sql/                        # Base SQL schemas & updates
+│   ├── build-<RealmName>/          # Realm-specific or tool build directories
+│   └── ...
+└── WoW-Server/                     # Runtime server root
+    ├── data/                       # Shared client data across all realms
+    │   ├── dbc/
+    │   ├── maps/
+    │   ├── vmaps/
+    │   └── mmaps/
+    └── Realms/                     # Realm instances
+        ├── <Realm1>/               # Primary realm (e.g. Dalaran - RealmID 1, Port 8085)
+        │   ├── bin/                # Daemons (bnetserver, worldserver)
+        │   └── etc/                # Configurations (bnetserver.conf, worldserver.conf)
+        └── <Realm2>/               # Secondary realm (e.g. Icecrown - RealmID 2, Port 8086)
+            ├── bin/                # Daemons (worldserver)
+            └── etc/                # Configurations (worldserver.conf)
+```
+
+### Architectural Principles:
+1. **Centralized Auth**: Exactly **one** authentication server (`bnetserver` / `authserver`) runs across the entire server cluster.
+2. **Shared Data Assets**: DBC, Maps, VMaps, and MMaps reside in `~/WoW-Server/data` and are shared read-only across all realm instances to avoid duplicating multi-gigabyte extract trees.
+3. **Isolated World & Character State**: Every realm must possess its own dedicated world database (e.g. `world_<realm>`) and character database (e.g. `characters_<realm>`).
+
+---
+
+## 3. Toolchain & Package Management (Fedora / Linux)
+
+### Critical Dependency Rules:
+- **OpenSSL Conflict Prohibition**:
+  - **NEVER** install `compat-openssl10-devel` alongside `openssl-devel`. These packages conflict on `/usr/include/openssl` headers.
+  - TrinityCore natively supports OpenSSL 1.1 and 3.x provided by `openssl-devel`.
+- **Standard Dependency Stack**:
+  ```bash
+  sudo dnf install -y \
+    git clang cmake make gcc gcc-c++ \
+    mariadb-server mariadb-devel \
+    openssl-devel bzip2-devel readline-devel ncurses-devel \
+    boost-devel libcurl-devel systemd-devel zlib-devel \
+    p7zip p7zip-plugins ninja-build python3
+  ```
+- **Database Service**: Ensure `mariadb` is enabled and secured via `mysql_secure_installation`. Never run server daemons using raw unauthenticated `root` access.
+
+---
+
+## 4. CMake & Compilation Guidelines
+
+When generating build scripts or invoking CMake:
+
+1. **Target Installation Prefix**:
+   - Always supply `-DCMAKE_INSTALL_PREFIX=$HOME/WoW-Server/Realms/<RealmName>`.
+2. **Tools Extraction Generation**:
+   - Enable `-DTOOLS=1` **only** on the primary build directory (e.g. `build-Dalaran`).
+   - Set `-DTOOLS=0` on secondary realm builds to significantly conserve disk space and build time.
+3. **Build Flags**:
+   - Use `-DWITH_WARNINGS=0` for clean automated production builds unless debugging core engine modifications.
+   - Use `-DSCRIPTS=static` for production stability, or dynamic if script modularity is explicitly configured.
+   - Utilize multi-threaded compilation: `make -j$(nproc)` or `ninja`.
+
+---
+
+## 5. Database & Configuration Rules
+
+### A. Authentication & Realm Registry (`realmlist`)
+- Every realm registered in `auth.realmlist` must have:
+  - A unique integer `id` (matching `RealmID` in `worldserver.conf`).
+  - A unique listen `port` (e.g. `8085` for Realm 1, `8086` for Realm 2).
+  - Explicit `address` and `localAddress` declarations (`127.0.0.1` for local, or external IP/FQDN for network routing).
+
+### B. Configuration Files (`.conf`)
+- Store all active configurations in the respective realm's `etc/` folder.
+- **`worldserver.conf` Requirements**:
+  - `RealmID` must match the `realmlist.id` in `auth`.
+  - `WorldServerPort` must match the assigned port in `realmlist`.
+  - `DataDir` must point directly to the shared data root (`$HOME/WoW-Server/data`).
+  - Connection strings format: `"hostname;port;username;password;database"`.
+    - `LoginDatabaseInfo = "127.0.0.1;3306;trinity;trinity;auth"`
+    - `WorldDatabaseInfo = "127.0.0.1;3306;trinity;trinity;world_<realm>"`
+    - `CharacterDatabaseInfo = "127.0.0.1;3306;trinity;trinity;characters_<realm>"`
+
+---
+
+## 6. Process Management & Execution
+
+### Option A: Desktop Development (XFCE Terminal)
+When running interactively, organize processes into distinct, titled tabs within a single terminal window:
+```bash
+xfce4-terminal \
+  --title="TrinityCore Multi-Realm" \
+  --tab --working-directory=$HOME/WoW-Server/Realms/Dalaran/bin \
+        --title="BnetServer" --command="./bnetserver" \
+  --tab --working-directory=$HOME/WoW-Server/Realms/Dalaran/bin \
+        --title="Realm: Dalaran (8085)" --command="./worldserver" \
+  --tab --working-directory=$HOME/WoW-Server/Realms/Icecrown/bin \
+        --title="Realm: Icecrown (8086)" --command="./worldserver"
+```
+
+### Option B: Production Daemonization (Systemd User Services)
+- Deploy services under `~/.config/systemd/user/`:
+  - `tc-bnet.service`: Single authentication daemon.
+  - `tc-world@.service`: Templated world server unit parameterized by realm name (`%i`).
+- Standard lifecycle commands:
+  ```bash
+  systemctl --user daemon-reload
+  systemctl --user enable --now tc-bnet.service
+  systemctl --user enable --now tc-world@Dalaran.service
+  systemctl --user enable --now tc-world@Icecrown.service
+  ```
+- Always ensure `After=network.target mariadb.service tc-bnet.service` is declared in worldserver unit definitions.
+
+---
+
+## 7. Cross-Platform & Environment Guidelines
+
+1. **Line Endings (CRLF vs LF)**:
+   - This workspace is hosted on a Windows filesystem (`e:\WindowsPowerShell\...`) but targets Linux execution.
+   - All shell scripts (`.sh`), service unit files (`.service`), SQL files (`.sql`), and config templates (`.conf`) **must use UNIX LF line endings**.
+   - Do **NOT** write Windows CRLF (`\r\n`) into files intended to run on Linux.
+2. **Permissions & Paths**:
+   - Scripts and binaries must preserve POSIX execution permissions (`chmod +x`).
+   - Use `$HOME` or `%h` expansions; avoid hardcoding specific username paths (e.g. `/home/slawo/...`) to keep deployments portable.
+3. **Security Standards**:
+   - Daemons must never run as `root`.
+   - Protect database passwords in config files by setting `chmod 600` on `.conf` files containing database credentials.
+
+---
+
+## 8. Native Windows Environment & PowerShell Automation Standards
+
+### A. Windows Toolchain & Library Requirements
+- **Compiler**: Visual Studio 2022 (MSVC v143) x64 with C++ Desktop workload and Windows 10/11 SDK.
+- **Build System**: CMake (>= 3.22) x64 and Git for Windows.
+- **Third-Party Dependencies**:
+  - OpenSSL 3.x (Win64) configured via `OPENSSL_ROOT_DIR`.
+  - Boost 1.84+ (MSVC 14.3 x64) configured via `BOOST_ROOT`.
+  - MariaDB Connector/C or MySQL Server 8.0+ C development libraries.
+
+### B. Windows Configuration & Path Conventions
+- In `bnetserver.conf` and `worldserver.conf` on Windows, file and folder paths (e.g. `DataDir`) **must use forward slashes** (`/`) (e.g. `DataDir = "E:/WoW-Server/data"`) to prevent TrinityCore's parser from mistaking backslashes for escape characters.
+- NTFS ACL permissions: Configuration files containing credentials must be restricted using `icacls` to allow only the current user and Administrators.
+
+### C. Automated DLL Dependency Staging
+- Unlike Linux (which resolves shared `.so` objects via `ld.so`), Windows looks in the current working directory or system PATH for DLLs.
+- The build orchestrator must harvest and stage all required runtime DLLs into realm `bin/` directories:
+  - `libmariadb.dll` or `libmysql.dll`
+  - `libcrypto-3-x64.dll` & `libssl-3-x64.dll`
+  - Boost runtime dynamic libraries (`boost_system*.dll`, `boost_filesystem*.dll`, etc.)
+
+### D. Windows Process Management
+- **Desktop Interactive**: Use Windows Terminal (`wt.exe`) to launch unified multi-tab sessions with labeled tabs for `BnetServer`, `Dalaran`, `Icecrown`, and `Web Status`.
+- **Headless Daemonization**: Supervise daemons as Windows Services using NSSM or WinSW with automated crash recovery.
+- **Firewall Integration**: Maintain PowerShell cmdlets to register inbound Windows Defender Firewall rules for cluster ports (`1119`, `8085`, `8086`, `3000`, `3306`).
+
+
+
+Skill:
+
+---
+name: trinitycore-multirealm
+description: >-
+  Provides end-to-end procedures, runbooks, and automation templates for compiling,
+  configuring, deploying, and managing TrinityCore multi-realm servers on Linux (Fedora 43+,
+  RHEL 9+, Debian/Ubuntu) and Windows (Visual Studio 2022 MSVC v143, PowerShell automation).
+  Use this skill when building TrinityCore, setting up multiple isolated realms with
+  shared data (DBC/maps/vmaps/mmaps), configuring bnetserver or worldserver, registering
+  realms in the database, or orchestrating server daemons via systemd user services,
+  Windows Terminal, or PowerShell scripts.
+---
+
+# TrinityCore Multi-Realm Management Skill
+
+This skill guides the preparation, compilation, database setup, configuration, and orchestration of a multi-realm TrinityCore environment.
+
+## Quick Workflow Index
+
+1. [Prerequisites & Dependency Check](#1-prerequisites--environment-check)
+2. [Building Realm Binaries](#2-compilation--installation)
+3. [Client Data Extraction & Shared Directory](#3-shared-client-data-extraction)
+4. [Database & Realm Registration](#4-database--realm-registration)
+5. [Configuration Deployment](#5-configuration-templates)
+6. [Daemon Orchestration (Systemd / Interactive)](#6-server-orchestration)
+
+---
+
+## 1. Prerequisites & Environment Check
+
+Before building or running, verify package dependencies on Fedora 43+:
+
+- Ensure `openssl-devel` is installed and verify that conflicting `compat-openssl10-devel` is **NOT** present:
+  ```bash
+  rpm -q openssl-devel
+  rpm -q compat-openssl10-devel # Must return "package not installed"
+  ```
+- Install required build tools, MariaDB, and development libraries:
+  ```bash
+  sudo dnf install -y \
+    git clang cmake make gcc gcc-c++ \
+    mariadb-server mariadb-devel \
+    openssl-devel bzip2-devel readline-devel ncurses-devel \
+    boost-devel libcurl-devel systemd-devel zlib-devel \
+    p7zip p7zip-plugins ninja-build python3
+  ```
+- Ensure MariaDB service is active:
+  ```bash
+  sudo systemctl enable --now mariadb
+  ```
+
+---
+
+## 2. Compilation & Installation
+
+Compilation is realm-specific to maintain clean separation of targets and save disk space.
+
+Detailed documentation: [CMake Compilation Reference](./references/cmake-compilation.md)
+
+Helper script: [scripts/build-realm.sh](./scripts/build-realm.sh)
+- **Primary Realm (with Extractors)**:
+  ```bash
+  ./scripts/build-realm.sh Dalaran 1
+  ```
+- **Secondary Realm (Core Only, No Tools)**:
+  ```bash
+  ./scripts/build-realm.sh Icecrown 0
+  ```
+
+---
+
+## 3. Shared Client Data Extraction
+
+All realms share a single client data repository located at `$HOME/WoW-Server/data`.
+
+1. Prepare directory structure:
+   ```bash
+   mkdir -p ~/WoW-Server/data/{dbc,maps,vmaps,mmaps}
+   ```
+2. Copy compiled extraction tools from the primary realm:
+   ```bash
+   cd ~/WoW-Server/Realms/Dalaran/bin
+   # Run mapextractor, vmap4extractor, vmap4assembler, mmaps_generator
+   ```
+3. Move extracted output into `~/WoW-Server/data/`.
+
+---
+
+## 4. Database & Realm Registration
+
+Detailed guide: [Database & Realms Reference](./references/database-realms.md)  
+Realm naming cheatsheet: [Official WoW Server Names Cheatsheet](./references/official-wow-servers-cheatsheet.md)
+
+Template SQL script: [scripts/setup-db.sql](./scripts/setup-db.sql)
+
+Each realm requires:
+- Shared Auth DB (`auth`): Stores user accounts and the `realmlist` table.
+- Realm-Specific Databases:
+  - World DB: `world_dalaran`, `world_icecrown`
+  - Character DB: `characters_dalaran`, `characters_icecrown`
+
+Run the initialization script:
+```bash
+mysql -u root -p < ./scripts/setup-db.sql
+```
+
+---
+
+## 5. Configuration Deployment
+
+Active configurations reside in `$HOME/WoW-Server/Realms/<RealmName>/etc/`:
+
+- [resources/bnetserver.conf.template](./resources/bnetserver.conf.template) -> Deploy to `$HOME/WoW-Server/Realms/Dalaran/etc/bnetserver.conf`
+- [resources/worldserver.conf.template](./resources/worldserver.conf.template) -> Deploy to `$HOME/WoW-Server/Realms/<Realm>/etc/worldserver.conf`
+
+Key settings to verify per realm:
+- `RealmID`: Must match `auth.realmlist.id`.
+- `WorldServerPort`: Unique per realm (e.g. 8085 for Realm 1, 8086 for Realm 2).
+- `DataDir`: Must point to `$HOME/WoW-Server/data`.
+- Connection strings: Point to matching `world_<realm>` and `characters_<realm>`.
+
+---
+
+## 6. Server Orchestration
+
+Detailed lifecycle guide: [Service Orchestration Reference](./references/service-orchestration.md)
+
+### Mode A: Production (Systemd User Units)
+1. Install unit files to `~/.config/systemd/user/`:
+   - [resources/tc-bnet.service](./resources/tc-bnet.service)
+   - [resources/tc-world@.service](./resources/tc-world@.service)
+2. Reload and enable:
+   ```bash
+   systemctl --user daemon-reload
+   systemctl --user enable --now tc-bnet.service
+   systemctl --user enable --now tc-world@Dalaran.service
+   systemctl --user enable --now tc-world@Icecrown.service
+   ```
+
+### Mode B: Interactive Desktop (XFCE Terminal)
+Use [scripts/launch-terminals.sh](./scripts/launch-terminals.sh) to launch all daemons in titled tabs:
+```bash
+./scripts/launch-terminals.sh
+```
+
+### Linux Master CLI Orchestrator:
+All operations on Linux can be driven via the central cluster CLI:
+```bash
+./scripts/linux/tc-cluster.sh <command>
+```
+Commands: `host-setup`, `init-dirs`, `build`, `extract`, `db-init`, `config-deploy`, `start`, `stop`, `restart`, `status`, `health`, `backup`, `web-setup`, `web-start`.
+
+---
+
+## 7. Native Windows Release & PowerShell Orchestration
+
+For native Windows compilation (Visual Studio 2022 MSVC v143) and operation, use the PowerShell automation suite located in `scripts/windows/`:
+
+### Master CLI Orchestrator:
+```powershell
+.\scripts\windows\tc-cluster.ps1 <command>
+```
+
+| Lifecycle & Deployment Step | PowerShell Command |
+| :--- | :--- |
+| **Audit & Install Dependencies** | `.\scripts\windows\tc-cluster.ps1 host-setup` (Optional: `-InstallMissing`) |
+| **Provision Directories** | `.\scripts\windows\tc-cluster.ps1 init-dirs` (Defaults to `E:\WoW-Server` or `C:\WoW-Server`) |
+| **MSVC Release Build & DLL Staging** | `.\scripts\windows\tc-cluster.ps1 build` (Stages OpenSSL, Boost & MariaDB DLLs) |
+| **Shared Client Data Extraction** | `.\scripts\windows\tc-cluster.ps1 extract -ClientDir "C:\Games\World of Warcraft"` |
+| **Database & Migration Provisioning** | `.\scripts\windows\tc-cluster.ps1 db-init` |
+| **Deploy & Harden Configurations** | `.\scripts\windows\tc-cluster.ps1 config-deploy` (Forward slashes + NTFS ACLs) |
+| **Launch Windows Terminal Session** | `.\scripts\windows\tc-cluster.ps1 start` or `.\scripts\windows\tc-cluster.ps1 terminals` |
+| **Diagnostic Health Audit** | `.\scripts\windows\tc-cluster.ps1 health` (TCP socket probing & realmlist check) |
+| **Windows Defender Firewall Setup** | `.\scripts\windows\tc-cluster.ps1 firewall` (Opens ports 1119, 8085, 8086, 3000) |
+| **Automated Backups** | `.\scripts\windows\tc-cluster.ps1 backup` (Optional: `-RegisterScheduledTask`) |
+
+---
+
+## 8. Docker Container Deployment & Orchestration
+
+To run the entire multi-realm cluster in containerized isolation, use the compose stack in `docker/`:
+
+```bash
+# 1. Setup environment defaults (.env)
+cp docker/.env.example docker/.env
+
+# 2. Build or start cluster
+./scripts/linux/tc-cluster.sh docker-up
+# On Windows:
+.\scripts\windows\tc-cluster.ps1 docker-up
+
+# 3. View status and logs
+docker compose -f docker/docker-compose.yml ps
+docker compose -f docker/docker-compose.yml logs -f
+
+# 4. Attach to live GM console
+docker attach tc-world-dalaran # Detach: Ctrl+P, Ctrl+Q
+```
+
+TODO:
+
+# TrinityCore Multi-Realm Deployment Task List
+
+Task tracking and roadmap for building, configuring, and maintaining the multi-realm TrinityCore environment across Linux distributions (Fedora 43+, Enterprise Linux / RHEL 9+, Debian 12+, and Ubuntu 22.04/24.04 LTS) and Windows.
+
+---
+
+## Phase 1: Environment & Toolchain Setup
+- [ ] **Package Installation**: Install core toolchain and libraries via `dnf`/`dnf5` on Fedora 43+ (`git`, `clang`, `cmake`, `mariadb-server`, `openssl-devel`, `boost-devel`, etc.).
+- [ ] **Dependency Audit**: Verify `compat-openssl10-devel` is not installed to prevent OpenSSL header conflicts.
+- [ ] **Database Service**: Enable and start `mariadb.service` via `systemctl`.
+- [ ] **Secure MariaDB**: Run `mysql_secure_installation` and remove anonymous users/test tables.
+
+---
+
+## Phase 2: Directory Layout & Source Preparation
+- [ ] **Create Directory Hierarchy**: Set up `~/WoW-Server/data/{dbc,maps,vmaps,mmaps}` and `~/WoW-Server/Realms/{Dalaran,Icecrown}/{bin,etc}`.
+- [ ] **Source Checkout**: Clone TrinityCore repository (`git clone https://github.com/TrinityCore/TrinityCore.git ~/TrinityCore`).
+- [ ] **Verify Git Attributes**: Ensure scripts and configs retain Unix LF line endings across platforms.
+
+---
+
+## Phase 3: CMake Compilation & Installation
+- [ ] **Primary Realm Build (Dalaran)**:
+  - [ ] Configure with `-DTOOLS=1` and `-DCMAKE_INSTALL_PREFIX=$HOME/WoW-Server/Realms/Dalaran`.
+  - [ ] Compile with `make -j$(nproc)` and install.
+  - [ ] Verify `bnetserver`, `worldserver`, and extractor tools in `Dalaran/bin`.
+- [ ] **Secondary Realm Build (Icecrown)**:
+  - [ ] Configure with `-DTOOLS=0` and `-DCMAKE_INSTALL_PREFIX=$HOME/WoW-Server/Realms/Icecrown`.
+  - [ ] Compile with `make -j$(nproc)` and install.
+  - [ ] Verify `worldserver` in `Icecrown/bin`.
+
+---
+
+## Phase 4: Shared Client Asset Extraction
+- [ ] **Run Extractors**: Execute `mapextractor`, `vmap4extractor`, `vmap4assembler`, and `mmaps_generator` against the game client data.
+- [ ] **Populate Shared Data**: Move extracted `dbc/`, `maps/`, `vmaps/`, and `mmaps/` into `~/WoW-Server/data/`.
+- [ ] **Set Permissions**: Ensure data assets are readable by the server runtime user.
+
+---
+
+## Phase 5: Database Provisioning & Realm Registry
+- [ ] **Provision Schemas & Users**: Execute `setup-db.sql` to create `auth`, `world_dalaran`, `characters_dalaran`, `world_icecrown`, and `characters_icecrown`.
+- [ ] **Import Base Schemas**: Import initial database dumps from TrinityCore `sql/base/` into the respective databases.
+- [ ] **Verify Realm Registration**: Check `auth.realmlist` for unique IDs (1: Dalaran, 2: Icecrown) and assigned ports (8085, 8086).
+- [ ] **Create GM Account**: Generate initial administrator/GM credentials via SQL or worldserver console.
+- [] **Custom SQL Enhancements & QoL Extensions (`sql/custom/`)**:
+  - [] **Authentication & Access (`sql/custom/auth/`)**:
+    - [] `01_create_admin_accounts.sql`: Pre-seeded GM/Admin accounts with elevated RBAC roles (`account_access`, `rbac_account_permissions`).
+    - [] `02_realmlist_networking.sql`: Dual internal (`127.0.0.1`) and external WAN IP/FQDN routing configurations.
+  - [] **World Tweaks & Realm Differentiation (`sql/custom/world/`)**:
+    - [] `03_realm_motd.sql`: Tailored Message of the Day per realm (Dalaran PvE Blizzlike vs Icecrown High-Rate/PvP).
+    - [] `04_game_teleports.sql`: Expanded GM & player teleport waypoint locations in `game_tele` (major cities, raid gates, battleground hubs).
+    - [] `05_qol_world_features.sql`: Quality-of-life adjustments (auto-learn weapon proficiencies, instant flight node discovery, ghost speed boosts).
+    - [] `06_custom_utility_npcs.sql`: Standard utility NPC spawns (Teleporter / Portal Master, Beastmaster / Pet Trainer, Profession Trainer, Starter Vendor).
+    - [] `07_starter_packages.sql`: Starting bag items, starter consumables, and currency grants for fresh characters via `playercreateinfo_item`.
+    - [] `08_welcome_mail.sql`: Automated welcome mailbox letter template containing server guidelines and starter token.
+  - [] **Database Maintenance & Operations (`sql/custom/maintenance/`)**:
+    - [] `09_optimize_tables.sql`: InnoDB table optimization (`OPTIMIZE TABLE`, `ANALYZE TABLE`) and index defragmentation.
+    - [] `10_unstuck_character.sql`: Emergency rescue query to reset stuck/crashed character coordinates to their homebind location.
+
+---
+
+## Phase 6: Configuration Deployment
+- [ ] **BnetServer Configuration**:
+  - [ ] Deploy `bnetserver.conf` to `Dalaran/etc/bnetserver.conf`.
+  - [ ] Configure `LoginDatabaseInfo` connection string.
+- [ ] **Dalaran WorldServer Configuration**:
+  - [ ] Deploy `worldserver.conf` with `RealmID = 1`, `WorldServerPort = 8085`.
+  - [ ] Point `DataDir` to `$HOME/WoW-Server/data`.
+  - [ ] Configure connections to `world_dalaran` and `characters_dalaran`.
+- [ ] **Icecrown WorldServer Configuration**:
+  - [ ] Deploy `worldserver.conf` with `RealmID = 2`, `WorldServerPort = 8086`.
+  - [ ] Point `DataDir` to `$HOME/WoW-Server/data`.
+  - [ ] Configure connections to `world_icecrown` and `characters_icecrown`.
+- [ ] **File Permissions**: Set `chmod 600` on all `.conf` files to safeguard database passwords.
+
+---
+
+## Phase 7: Orchestration & Process Management
+- [ ] **Interactive Testing**: Launch `launch-terminals.sh` to confirm all daemons boot cleanly without errors in XFCE terminal tabs.
+- [ ] **Systemd User Units**:
+  - [ ] Copy `tc-bnet.service` and `tc-world@.service` to `~/.config/systemd/user/`.
+  - [ ] Run `systemctl --user daemon-reload`.
+  - [ ] Enable and start `tc-bnet.service`, `tc-world@Dalaran.service`, and `tc-world@Icecrown.service`.
+- [ ] **Service Health**: Validate logs using `journalctl --user -u tc-world@Dalaran -f` and check restart behavior.
+
+---
+
+## Phase 8: Verification & Gameplay Validation
+- [ ] **Network Connectivity**: Verify listening ports via `ss -tulpn | grep -E '1119|8085|8086'`.
+- [ ] **Client Login**: Connect game client to the auth server and verify both realms appear in the selection list.
+- [ ] **Character Creation**: Create a character on Dalaran and another on Icecrown; verify database row isolation.
+- [ ] **Console Testing**: Test in-game GM commands (`.server info`, `.reload config`).
+
+---
+
+## Phase 9: Maintenance & Automation
+- [ ] **Automated Backups**: Create cron jobs for daily dumps of `auth`, `characters_dalaran`, and `characters_icecrown`.
+- [ ] **Database Updates**: Configure automated schema updater in `worldserver.conf` (`Updates.EnableDatabases = 1`).
+- [ ] **Log Rotation**: Configure `logrotate` or systemd journal limits to prevent disk exhaustion.
+
+---
+
+## Phase 10: Linux Automation Scripts Suite (`scripts/linux/`)
+Complete automation tooling suite to streamline and standardize Phases 1 through 9:
+
+- [] **Shared Core Library (`scripts/linux/common.sh`)**:
+  - [] Colorized ANSI logging functions (`log_info`, `log_warn`, `log_error`, `log_success`).
+  - [] Standard path definitions (`SERVER_ROOT`, `DATA_DIR`, `REALMS_DIR`, `TC_SOURCE`).
+  - [] Pre-flight safety checks: prevent running server daemons as `root`, detect Fedora OS (Fedora 43+ minimum), check required binaries.
+  - [] Database execution helper `exec_sql` supporting `.env` or custom credential overrides.
+- [] **Master Cluster CLI (`scripts/linux/tc-cluster.sh`)**:
+  - [] Central CLI orchestrator with subcommands: `host-setup`, `init-dirs`, `build`, `extract`, `db-init`, `config-deploy`, `start`, `stop`, `restart`, `status`, `health`, `backup`, `web-setup`, `web-start`, `web-stop`, `web-status`.
+  - [] Argument parsing, help documentation, and interactive prompt fallbacks.
+- [] **01. Host Environment Setup (`scripts/linux/01-setup-host.sh`)**:
+  - [] Automated `dnf`/`dnf5` installation of toolchains, MariaDB, and development libraries for Fedora 43+.
+  - [] Enforce OpenSSL conflict prohibition: verify `compat-openssl10-devel` is absent / remove if detected.
+  - [] Enable and start `mariadb.service`.
+  - [] Guide or automate initial MariaDB security hardening.
+- [] **02. Directory Hierarchy Provisioning (`scripts/linux/02-init-dirs.sh`)**:
+  - [] Provision shared asset directory tree (`~/WoW-Server/data/{dbc,maps,vmaps,mmaps}`).
+  - [] Provision realm directory trees (`~/WoW-Server/Realms/{Dalaran,Icecrown}/{bin,etc,logs}`).
+  - [] Provision backup destination directory (`~/WoW-Server/backups`).
+  - [] Set appropriate user permissions across directory tree.
+- [] **03. Realm Build Orchestrator (`scripts/linux/03-build-realms.sh`)**:
+  - [] Support compiling individual realms (`Dalaran`, `Icecrown`) or batch (`all`).
+  - [] Enforce build policy: `-DTOOLS=1` on primary realm (Dalaran), `-DTOOLS=0` on secondary realms.
+  - [] Multi-core parallel compilation via `make -j$(nproc)` or Ninja.
+  - [] Build artifact and installation verification.
+- [] **04. Client Asset Extraction Pipeline (`scripts/linux/04-extract-data.sh`)**:
+  - [] Validate WoW client input directory and verify extraction tool binaries.
+  - [] Sequential execution pipeline: `mapextractor` -> `vmap4extractor` -> `vmap4assembler` -> `mmaps_generator`.
+  - [] Automatic routing and population of extracted assets into shared `~/WoW-Server/data/`.
+- [] **05. Database Provisioning & Base Schema Import (`scripts/linux/05-setup-database.sh`)**:
+  - [] Schema creation for `auth`, `world_dalaran`, `characters_dalaran`, `world_icecrown`, `characters_icecrown`.
+  - [] Dedicated user creation (`trinity`@`127.0.0.1`) and grant assignment.
+  - [] Automated import of TrinityCore base schemas from source `sql/base/`.
+  - [] Registration of realms in `auth.realmlist` (Dalaran: 8085, Icecrown: 8086).
+  - [] Automated migration runner: auto-applies custom SQL scripts in `sql/custom/{auth,world,characters,maintenance}/` targeting respective databases.
+  - [] Initial GM administrator account creation option.
+- [] **06. Configuration Deployment & Security Hardening (`scripts/linux/06-deploy-configs.sh`)**:
+  - [] Parameterized configuration generation from templates for `bnetserver.conf` and `worldserver.conf`.
+  - [] Configuration binding: assign realm IDs (1, 2), ports (8085, 8086), DB names, shared `DataDir`.
+  - [] Security hardening: enforce `chmod 600` on all deployed configuration files.
+- [] **07. Service Management & Orchestration (`scripts/linux/07-service-ctl.sh`)**:
+  - [] Deploy systemd user service units (`tc-bnet.service`, `tc-world@.service`) to `~/.config/systemd/user/`.
+  - [] Control systemd user service lifecycle (`enable`, `start`, `stop`, `restart`, `status`, `logs`).
+  - [] Launch interactive multi-tab XFCE terminal session for desktop development.
+- [] **08. Cluster Health & Diagnostic Probes (`scripts/linux/08-health-check.sh`)**:
+  - [] Socket verification for ports: `1119` (Bnet), `8085` (Dalaran), `8086` (Icecrown), `3306` (MariaDB).
+  - [] Database ping and realm registration check in `auth.realmlist`.
+  - [] Service health check (active vs failed) with clean tabular console summary.
+- [] **09. Automated Backups & Maintenance (`scripts/linux/09-backup-realms.sh`)**:
+  - [] Automated mysqldump of `auth` and realm character databases (`characters_*`).
+  - [] Gzip/zstd compression with timestamped filenames.
+  - [] Retention policy cleanup (prune backups older than 7 days).
+  - [] Systemd timer and service unit deployment for automated daily backups.
+
+---
+
+## Phase 11: Multi-Realm Status Website & Analytics Dashboard (`web/`)
+Live operational dashboard for monitoring realm availability, online populations, and server telemetry:
+
+- [] **Database User & Least-Privilege Provisioning (`web/sql/setup-web-user.sql`)**:
+  - [] Create restricted `tc_web_ro` user limited to localhost (`127.0.0.1`).
+  - [] Grant read-only `SELECT` permissions on `auth.realmlist`, `auth.uptime`, `auth.account_access`, and realm `characters`, `guild`, `guild_member` tables.
+- [] **Backend API & Socket Probing Daemon (`web/server.js`)**:
+  - [] Express REST service with non-blocking TCP socket probes for `1119` (Bnet), `8085` (Dalaran), `8086` (Icecrown), and `3306` (MariaDB).
+  - [] In-memory cache layer (15s TTL) to shield databases from repeated queries during high traffic.
+  - [] Endpoints: `/api/status`, `/api/realms`, `/api/realms/:id/players`, `/api/realms/:id/demographics`.
+  - [] Automated fallback simulation mode for seamless development when live daemons or MariaDB are offline.
+  - [] GM character privacy masking (`SecurityLevel >= 1`).
+- [] **Single-Page Dashboard Frontend (`web/public/`)**:
+  - [] Modern dark fantasy glassmorphism theme using CSS custom tokens (`web/public/css/variables.css`, `style.css`).
+  - [] Header metrics bar with live reachability indicators for BnetServer and MariaDB, plus cluster total player counter.
+  - [] Realm cards displaying live status, latency, population, uptime timer, rates, and Alliance vs. Horde faction balance meters.
+  - [] Searchable, filterable player roster modal by name, guild, zone, faction, and class.
+  - [] Demographics modal with visual class and race distribution progress bars.
+  - [] Automatic 30-second live polling with countdown indicator and manual refresh control.
+- [] **Production Supervision & Service Unit (`web/systemd/tc-webstatus.service`)**:
+  - [] Systemd user service unit with sandboxing (`ProtectSystem=full`, `NoNewPrivileges=true`) and automatic restart.
+
+---
+
+## Phase 12: Multi-Distribution Expansion (Debian & RHEL Family)
+
+Comprehensive cross-distribution support expanding host provisioning, dependency management, and diagnostics to Debian-family and Enterprise Linux (RHEL) systems:
+
+- [ ] **Cross-Distribution Detection & Core Abstraction (`scripts/linux/common.sh`)**:
+  - [ ] Implement `detect_os_family` parsing `/etc/os-release` (`fedora`, `rhel`, `debian`).
+  - [ ] Implement `check_supported_os` with baseline version validations (Fedora 43+, RHEL 9+ / AlmaLinux 9+ / Rocky Linux 9+, Debian 12+ Bookworm, Ubuntu 22.04/24.04 LTS).
+  - [ ] Implement `check_openssl_conflict` with distro awareness (`compat-openssl10-devel` on RHEL/Fedora vs `libssl1.0-dev` on Debian/Ubuntu).
+  - [ ] Add systemd lingering helper `ensure_user_lingering` (`loginctl enable-linger $USER`) to ensure unprivileged user services persist on headless servers.
+  - [ ] Implement package manager abstraction helpers (`pkg_install`, `pkg_remove`, `is_pkg_installed`).
+- [ ] **Host Provisioning Expansion (`scripts/linux/01-setup-host.sh`)**:
+  - [ ] **Enterprise Linux 9+ Path (RHEL, AlmaLinux, Rocky Linux, CentOS Stream)**:
+    - [ ] Enable CRB (CodeReady Linux Builder) repository via `dnf config-manager --set-enabled crb`.
+    - [ ] Install EPEL 9 repository via `dnf install -y epel-release`.
+    - [ ] Install toolchain and dependencies: `git`, `clang`, `cmake`, `make`, `gcc`, `gcc-c++`, `mariadb-server`, `mariadb-devel`, `openssl-devel`, `bzip2-devel`, `readline-devel`, `ncurses-devel`, `boost-devel`, `libcurl-devel`, `systemd-devel`, `zlib-devel`, `p7zip`, `p7zip-plugins`, `ninja-build`, `python3`, `nodejs`, `npm`.
+  - [ ] **Debian Family Path (Debian 12+ Bookworm, Ubuntu 22.04 / 24.04 LTS)**:
+    - [ ] Update APT package cache via `apt-get update`.
+    - [ ] Install equivalent package suite: `build-essential`, `clang`, `cmake`, `ninja-build`, `mariadb-server`, `libmariadb-dev`, `libssl-dev`, `libbz2-dev`, `libreadline-dev`, `libncurses-dev`, `libboost-all-dev`, `libcurl4-openssl-dev`, `libsystemd-dev`, `zlib1g-dev`, `p7zip-full`, `python3`, `nodejs`, `npm`.
+  - [ ] **Cross-Platform Service & Database Setup**:
+    - [ ] Verify MariaDB service daemon initialization across all distribution families.
+    - [ ] Validate compilers and tooling (`gcc`, `cmake`, `mysql`/`mariadb`, `node`, `npm`).
+- [ ] **Security & Firewall Integration**:
+  - [ ] Add `firewalld` automation/helper rules for Fedora & RHEL (open TCP `1119`, `8085`, `8086`, `3000`).
+  - [ ] Add `ufw` automation/helper rules for Debian & Ubuntu.
+  - [ ] Document and audit SELinux policies (RHEL/Fedora) and AppArmor profiles (Debian/Ubuntu) for systemd user services.
+- [ ] **Cluster Diagnostics & CLI Integration (`scripts/linux/08-health-check.sh`, `scripts/linux/tc-cluster.sh`)**:
+  - [ ] Display detected distribution name, version, and OS family in health check summary table.
+  - [ ] Display security layer status (SELinux mode / AppArmor status, firewalld / ufw state).
+  - [ ] Add package manager and missing dependency audit to cluster health report.
+- [ ] **Documentation, Standards & Skill Updates**:
+  - [ ] Update `AGENTS.md` to document supported Debian and RHEL versions, package equivalents, and repository prerequisites.
+  - [ ] Update `.agents/skills/trinitycore-multirealm/SKILL.md` prerequisites with Debian/Ubuntu and RHEL 9 commands.
+  - [ ] Update `CHANGELOG.md` under `[Unreleased]` with the multi-distribution expansion roadmap.
+
+---
+
+## Phase 13: Native Windows Release & PowerShell Automation Suite (`scripts/windows/`)
+
+Full native Windows Release support, Visual Studio 2022 (MSVC v143) compilation pipeline, automated runtime DLL dependency harvester, and PowerShell orchestration tooling matching the Linux cluster CLI:
+
+- [] **PowerShell Core Module (`scripts/windows/common.psm1`)**:
+  - [] Path resolution and environment variables (`WOW_SERVER_ROOT`, `DATA_DIR`, `REALMS_DIR`, `TC_SOURCE`).
+  - [] ANSI color logging functions (`Write-Info`, `Write-Success`, `Write-Warn`, `Write-Error`).
+  - [] Pre-flight checks: Administrator privileges, PowerShell 5.1/7+ detection, MSVC/CMake/Boost/OpenSSL/MySQL detection.
+  - [] Database query helper `Invoke-TcMySql` supporting credentials from environment or `.env`.
+- [] **Master Cluster CLI for Windows (`scripts/windows/tc-cluster.ps1`)**:
+  - [] Central CLI orchestrator with subcommands: `setup-host`, `init-dirs`, `build`, `extract`, `db-init`, `config-deploy`, `start`, `stop`, `restart`, `status`, `health`, `backup`, `web-*`.
+  - [] Parameter validation, command routing, and interactive menu fallback.
+- [] **01. Windows Host Setup & Dependencies (`scripts/windows/01-setup-host.ps1`)**:
+  - [] Automated inspection and installation via `winget` (VS 2022 C++, CMake, Git, OpenSSL, MariaDB, Node.js, 7-Zip).
+  - [] Validation of required environment variables (`BOOST_ROOT`, `OPENSSL_ROOT_DIR`).
+  - [] MariaDB Windows Service initialization and baseline hardening.
+- [] **02. Directory Hierarchy Provisioning (`scripts/windows/02-init-dirs.ps1`)**:
+  - [] Provision shared asset directory tree (`WoW-Server\data\{dbc,maps,vmaps,mmaps}`).
+  - [] Provision realm directory trees (`WoW-Server\Realms\{Dalaran,Icecrown}\{bin,etc,logs}`).
+  - [] Provision backup destination directory (`WoW-Server\backups`).
+  - [] NTFS ACL validation.
+- [] **03. Visual Studio / MSVC Release Build Orchestrator (`scripts/windows/03-build-realms.ps1`)**:
+  - [] CMake generation using `Visual Studio 17 2022` generator with `-A x64`.
+  - [] Enforce tool extraction policy: `-DTOOLS=1` on primary realm (Dalaran), `-DTOOLS=0` on secondary realm (Icecrown).
+  - [] Parallel compilation via `cmake --build . --config Release --target INSTALL --parallel`.
+  - [] Automated runtime DLL dependency harvester: copy `libmariadb.dll`/`libmysql.dll`, `libcrypto-3-x64.dll`, `libssl-3-x64.dll`, and Boost DLLs into `Dalaran\bin` and `Icecrown\bin`.
+- [] **04. Windows Client Asset Extraction Pipeline (`scripts/windows/04-extract-data.ps1`)**:
+  - [] Validate WoW client input directory and extractor binaries (`mapextractor.exe`, `vmap4extractor.exe`, `vmap4assembler.exe`, `mmaps_generator.exe`).
+  - [] Sequential extraction execution and automated placement into shared `WoW-Server\data\`.
+- [] **05. Windows Database Provisioning & Base Schema Import (`scripts/windows/05-setup-database.ps1`)**:
+  - [] Schema creation for `auth`, `world_dalaran`, `characters_dalaran`, `world_icecrown`, `characters_icecrown`.
+  - [] Dedicated user creation (`trinity`@`127.0.0.1`) and grant assignments.
+  - [] Automated import of base schemas and execution of custom migrations in `sql/custom/`.
+  - [] Realm registration in `auth.realmlist` (Dalaran: 8085, Icecrown: 8086).
+- [] **06. Windows Configuration Deployment & Security Hardening (`scripts/windows/06-deploy-configs.ps1`)**:
+  - [] Parameterized configuration generation from templates for `bnetserver.conf` and `worldserver.conf`.
+  - [] Forward-slash path conversion for `DataDir` to prevent backslash parsing errors in TrinityCore.
+  - [] NTFS permissions hardening: apply `icacls` to restrict `.conf` access to current user and Administrators.
+- [] **07. Process Management & Orchestration (`scripts/windows/07-service-ctl.ps1`)**:
+  - [] Interactive mode: Launch Windows Terminal (`wt.exe`) with multi-tab layout for `bnetserver.exe`, `worldserver.exe` (Dalaran), `worldserver.exe` (Icecrown), and `web` status.
+  - [] Service mode: Windows Services integration via NSSM or WinSW, or background PowerShell jobs.
+  - [] Windows Firewall automation (`New-NetFirewallRule`) for ports 1119, 8085, 8086, 3000, 3306.
+- [] **08. Windows Cluster Health & Diagnostic Probes (`scripts/windows/08-health-check.ps1`)**:
+  - [] Socket verification via `Test-NetConnection` for ports 1119, 8085, 8086, 3306, 3000.
+  - [] Database ping and realm registry inspection in `auth.realmlist`.
+  - [] Formatted PowerShell console status report.
+- [] **09. Automated Database Backups for Windows (`scripts/windows/09-backup-realms.ps1`)**:
+  - [] Automated `mysqldump.exe` execution of `auth` and realm character databases.
+  - [] Compression via 7-Zip (`7z.exe`) or native PowerShell zip archive.
+  - [] 7-day retention cleanup policy and Windows Task Scheduler registration helper.
+
+---
+
+## Phase 14: Docker Container Deployment & Orchestration (`docker/`)
+
+Complete containerized deployment stack for multi-realm TrinityCore operations across local, staging, and cloud environments:
+
+- [] **Environment & Configuration Templates (`docker/`)**:
+  - [] `.env.example`: Centralized port definitions, credentials, WAN address, and mount paths.
+  - [] `docker/templates/bnetserver.conf.template`: Parameterized BnetServer configuration with env interpolation.
+  - [] `docker/templates/worldserver.conf.template`: Parameterized WorldServer configuration binding RealmID, port, and databases.
+  - [] `docker-compose.override.yml.example`: Developer overlay for host bind mounts (`data/`, `logs/`, `web/`).
+- [] **Container Builds (`Dockerfile.server`, `Dockerfile.web`)**:
+  - [] `docker/Dockerfile.server`: Multi-stage build with Debian 12 slim builder and runtime (< 350 MB runtime image), compiling daemons and extractors.
+  - [] `docker/Dockerfile.web`: Lightweight Node.js 20 alpine image running the telemetry backend.
+- [] **Entrypoint Automation & Lifecycle Scripts (`docker/entrypoints/`)**:
+  - [] `init-db.sh`: Automatic schema provisioning, user grants (`trinity`, `tc_web_ro`), realmlist synchronization with `$REALM_WAN_ADDRESS`, and custom migration runner.
+  - [] `entrypoint-bnet.sh`: Dynamic configuration templating and BnetServer execution with database reachability check.
+  - [] `entrypoint-world.sh`: Realm-parameterized configuration generator, asset validation, and graceful shutdown signal handler (`SIGTERM`/`SIGINT`).
+  - [] `entrypoint-extractor.sh`: On-demand client data extraction pipeline (`mapextractor`, `vmap4extractor`, `vmap4assembler`, `mmaps_generator`).
+- [] **Compose Orchestration (`docker/docker-compose.yml`)**:
+  - [] Multi-service cluster: `tc-db` (MariaDB 11.4 with healthcheck), `tc-bnetserver` (Port 1119), `tc-world-dalaran` (Port 8085), `tc-world-icecrown` (Port 8086), `tc-web` (Port 3000), `tc-extractor` (`--profile tools`).
+  - [] Shared data assets volume (`tc_wow_data`) mounted read-only across world servers.
+  - [] Anti-rollback protection: `stop_grace_period: 60s` on world server containers.
+  - [] Interactive console support: `stdin_open: true` and `tty: true` for GM commands via `docker attach`.
+- [] **CLI & Operator Integration**:
+  - [] `scripts/linux/tc-cluster.sh`: Subcommands `docker-build`, `docker-up`, `docker-down`, `docker-restart`, `docker-status`, `docker-logs`, `docker-console`.
+  - [] `scripts/windows/tc-cluster.ps1`: Subcommands `docker-build`, `docker-up`, `docker-down`, `docker-restart`, `docker-status`, `docker-logs`, `docker-console`.
+  - [] `docker/README.md`: Comprehensive operator documentation and quickstart instructions.

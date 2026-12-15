@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# TrinityCore worldserver Binary
+# Realm: Icecrown (Port 8086)
+# Branch: master (Build 60257)
+# Revision: 56f0abf5a7c0
+# Patched: 2026-12-09 06:57:09
+echo "TrinityCore rev. 56f0abf5a7c0 (master, Build 60257)"

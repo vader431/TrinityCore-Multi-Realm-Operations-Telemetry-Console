@@ -1,0 +1,9 @@
+TrinityCore Asset Pool Manifest [ROLLBACK]
+Pool: 3.4.3_54261
+Branch: wotlk_classic
+Build: 54261
+Subsystem: maps
+CoreRevision: e94b21c03f8a
+RevertedEntryId: patch-1795911899978
+Timestamp: 2026-11-29 00:25:21
+Status: ROLLED_BACK_OK

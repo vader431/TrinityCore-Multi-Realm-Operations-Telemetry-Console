@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# TrinityCore bnetserver Auth Daemon [ROLLBACK RESTORED]
+# Branch: wotlk_classic (Build 54261)
+# Revision: e94b21c03f8a
+# RestoredAt: 2026-11-29 00:25:21
+echo "TrinityCore bnetserver rev. e94b21c03f8a"

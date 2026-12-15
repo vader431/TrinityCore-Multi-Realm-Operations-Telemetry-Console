@@ -1,0 +1,8 @@
+TrinityCore Asset Pool Manifest
+Pool: 11.1.0_60257
+Branch: master
+Build: 60257
+Subsystem: Cameras
+CoreRevision: c31d88f49a20
+Timestamp: 2026-12-09 06:55:13
+Status: VERIFIED_OK

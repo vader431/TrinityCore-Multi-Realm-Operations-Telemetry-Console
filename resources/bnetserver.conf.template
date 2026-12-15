@@ -1,0 +1,41 @@
+# ==============================================================================
+# resources/bnetserver.conf.template - Centralized Auth Configuration Template
+# ==============================================================================
+# Exactly ONE authentication daemon runs across the entire multi-realm cluster.
+# Listens on port 1119 (TLS 1.3 Protobuf) and REST port 8081, authenticating
+# clients against the shared `auth` database and routing builds (54261 vs 60257).
+# ==============================================================================
+
+[bnetserver]
+
+# Network Configuration
+BindIP = "0.0.0.0"
+Port = 1119
+
+# REST API Listener for modern Battle.net client authentication handshakes
+REST.Port = 8081
+REST.BindIP = "0.0.0.0"
+
+# TLS 1.3 Certificate & Private Key (Rotated via scripts/linux/10-rotate-bnet-certs.sh)
+Certificate = "${REALM_DIR}/etc/certs/bnetserver.cert.pem"
+PrivateKey  = "${REALM_DIR}/etc/certs/bnetserver.key.pem"
+
+# Database Connection (Format: "hostname;port;username;password;database")
+LoginDatabaseInfo = "${DB_HOST};${DB_PORT};${DB_USER};${DB_PASS};auth"
+
+# Database Connection Pool
+LoginDatabase.WorkerThreads = 1
+LoginDatabase.SynchThreads = 1
+
+# Performance & Logging
+LogsDir = "${REALM_DIR}/logs"
+LogConsoleLevel = 1
+LogFileLevel = 1
+Appender.Console = 1,1,3
+Appender.LogFile = 2,1,3,"bnetserver.log"
+
+# Security Settings
+MaxPingTime = 30
+WaitAtStartupError = 0
+StrictVersionCheck = 0
+PacketSpoof.Policy = 1

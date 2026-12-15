@@ -1,0 +1,24 @@
+[Unit]
+Description=TrinityCore WorldServer Instance [%i]
+After=network.target mariadb.service mysql.service tc-bnet.service
+Requires=tc-bnet.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/WoW-Server/Realms/%i/bin
+ExecStart=%h/WoW-Server/Realms/%i/bin/worldserver -c %h/WoW-Server/Realms/%i/etc/worldserver.conf
+Restart=always
+RestartSec=10s
+LimitNOFILE=65535
+
+# Sandboxing and resource isolation
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=%h/WoW-Server/Realms/%i
+NoNewPrivileges=true
+
+# Stop timeout to ensure anti-rollback database flushing
+TimeoutStopSec=60s
+
+[Install]
+WantedBy=default.target
